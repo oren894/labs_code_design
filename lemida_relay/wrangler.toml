@@ -2,7 +2,7 @@ name = "lemidamcp"
 main = "worker.mjs"
 compatibility_date = "2025-01-01"
 compatibility_flags = ["global_fetch_strictly_public"]
-routes = [{ pattern = "lemida.yardencarmi.com", custom_domain = true }, { pattern = "lemida.oren894.yardencarmi.com", custom_domain = true }]
+routes = [{ pattern = "lemida-oren894.yardencarmi.com", custom_domain = true }, { pattern = "lemida.yardencarmi.com", custom_domain = true }]
 
 [vars]
 ALLOWED_GITHUB_USERS = "*"   # comma-separated GitHub logins, or * for any account
