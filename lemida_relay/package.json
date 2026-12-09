@@ -11,5 +11,8 @@
   "license": "ISC",
   "devDependencies": {
     "wrangler": "^4.172.1"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.4.1"
   }
 }

@@ -1,10 +1,19 @@
 name = "lemida-relay"
 main = "worker.mjs"
 compatibility_date = "2025-01-01"
+compatibility_flags = ["global_fetch_strictly_public"]
+
+[vars]
+ALLOWED_GITHUB_USER = "oren894"
+GITHUB_CLIENT_ID = "REPLACE_WITH_GITHUB_OAUTH_APP_CLIENT_ID"
 
 [[durable_objects.bindings]]
 name = "HUB"
 class_name = "Hub"
+
+[[kv_namespaces]]
+binding = "OAUTH_KV"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
 
 [[migrations]]
 tag = "v1"

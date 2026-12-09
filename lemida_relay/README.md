@@ -1,36 +1,40 @@
-# Lemida relay (claude.ai connector)
+# Lemida relay (claude.ai connector, GitHub sign-in)
 
 ```
-claude.ai --(HTTPS, secret URL)--> Cloudflare Worker --(WebSocket, opened FROM your PC)--> agent.py --> Lemida
+claude.ai --(OAuth: you sign in with GitHub)--> Cloudflare Worker --(WebSocket opened FROM your PC)--> agent.py --> Lemida
 ```
 
-The Worker never sees your Moodle token. The agent runs on your computer, so Lemida sees
-your normal home/campus IP. The connector works only while the agent is running.
+- Only the GitHub account in `ALLOWED_GITHUB_USER` (default `oren894`) can authorize the connector.
+  Every request is also re-checked against that account.
+- The Moodle token stays on your computer. The Worker never sees it, and does not keep your GitHub token.
+- The connector works only while `agent.py` is running on your computer.
 
-## 1. Deploy the Worker (once, from your computer)
+## 1. GitHub OAuth App (once)
+GitHub -> Settings -> Developer settings -> OAuth Apps -> New. Homepage: your Worker URL.
+Callback URL: `https://lemida-relay.<your-subdomain>.workers.dev/callback`.
+Copy the client id; create a client secret.
+
+## 2. Deploy the Worker (once, from your computer)
 ```bash
 cd lemida_relay
 npm install
 npx wrangler login
-openssl rand -hex 32 | npx wrangler secret put AGENT_SECRET     # note this value
-openssl rand -hex 32 | npx wrangler secret put MCP_PATH_SECRET   # note this value
+npx wrangler kv namespace create OAUTH_KV      # paste the id into wrangler.toml
+# edit wrangler.toml: GITHUB_CLIENT_ID, ALLOWED_GITHUB_USER
+npx wrangler secret put GITHUB_CLIENT_SECRET
+AGENT=$(openssl rand -hex 32); echo "AGENT_SECRET=$AGENT"; printf %s "$AGENT" | npx wrangler secret put AGENT_SECRET
 npx wrangler deploy
 ```
-Wrangler prints `https://lemida-relay.<you>.workers.dev`.
-(`secret put` reads from stdin, so print the values first with `openssl rand -hex 32` and reuse them below.)
 
-## 2. Run the agent (whenever you want Claude to reach Lemida)
+## 3. Run the agent (whenever you want Claude to reach Lemida)
 ```bash
 pip install "mcp<2" httpx websockets
-export RELAY_URL=wss://lemida-relay.<you>.workers.dev/agent
-export AGENT_SECRET=<same as above>
+export RELAY_URL=wss://lemida-relay.<your-subdomain>.workers.dev/agent
+export AGENT_SECRET=<value printed above>
 export MOODLE_TOKEN=<your Lemida token>
 python lemida_relay/agent.py
 ```
 
-## 3. Add the connector in claude.ai
-Settings -> Connectors -> Add custom connector, URL:
-`https://lemida-relay.<you>.workers.dev/mcp/<MCP_PATH_SECRET>`
-
-Treat that URL like a password: anyone with it can read your Lemida while the agent runs.
-To rotate it, `wrangler secret put MCP_PATH_SECRET` again and update the connector.
+## 4. Add the connector in claude.ai
+Settings -> Connectors -> Add custom connector, URL `https://lemida-relay.<your-subdomain>.workers.dev/mcp`.
+Claude opens a GitHub sign-in; approve it as the allowed user.
