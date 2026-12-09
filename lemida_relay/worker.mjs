@@ -88,6 +88,9 @@ async function moodle(env, token, fn, params = {}) {
 }
 
 const TOOLS = [
+  { name: "set_lemida_token", description: "Save the user's Lemida (Moodle mobile) token so the other tools work. Accepts the raw token or the whole moodlemobile://token=... link. The token is validated, then stored encrypted.",
+    inputSchema: { type: "object", properties: { token: { type: "string" } }, required: ["token"] } },
+  { name: "delete_lemida_token", description: "Delete the user's saved Lemida token.", inputSchema: { type: "object", properties: {} } },
   { name: "site_info", description: "Return the logged-in user's name/id and the Moodle site details.", inputSchema: { type: "object", properties: {} } },
   { name: "list_courses", description: "List the courses the user is enrolled in.", inputSchema: { type: "object", properties: {} } },
   { name: "get_assignments", description: "List assignments (name, due date, description). Omit course_id for all courses.",
@@ -274,6 +277,19 @@ async function handleRpc(msg, ctx) {
       return rpcResult(id, { tools: TOOLS });
     case "tools/call": {
       const fail = (t) => rpcResult(id, { content: [{ type: "text", text: t }], isError: true });
+      if (params?.name === "set_lemida_token") {
+        const t = parseToken(params?.arguments?.token);
+        if (!t) return fail("That does not look like a Lemida token.");
+        try {
+          const info = await moodle(env, t, "core_webservice_get_site_info");
+          await saveToken(env, userId, t);
+          return rpcResult(id, { content: [{ type: "text", text: `Saved. Lemida says you are ${info.fullname}. Do not paste the token again.` }], isError: false });
+        } catch (e) { return fail(`Not saved: ${e.message}${e instanceof LemidaBlocked ? " Use the local agent instead." : ""}`); }
+      }
+      if (params?.name === "delete_lemida_token") {
+        await env.OAUTH_KV.delete(`tok:${userId}`);
+        return rpcResult(id, { content: [{ type: "text", text: "Deleted." }], isError: false });
+      }
       const token = await loadToken(env, userId);
       if (token) {
         try {
@@ -286,7 +302,7 @@ async function handleRpc(msg, ctx) {
         method: "POST", body: JSON.stringify({ name: params?.name, args: params?.arguments }),
       }));
       const body = await r.json();
-      if (body.error) return fail(`${body.error} Open ${ctx.origin}/setup to save your Lemida token, or start your local agent.`);
+      if (body.error) return fail(`${body.error} Ask me to call set_lemida_token with your token (or open ${ctx.origin}/setup), or start your local agent.`);
       return rpcResult(id, { content: [{ type: "text", text: body.text }], isError: !!body.isError });
     }
     default:
