@@ -1,0 +1,49 @@
+name: Deploy Lemida relay
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: lemida_relay
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check required secrets
+        run: |
+          for v in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID GH_OAUTH_CLIENT_ID GH_OAUTH_CLIENT_SECRET RELAY_AGENT_SECRET; do
+            if [ -z "$(printenv $v)" ]; then echo "Missing secret: $v"; exit 1; fi
+          done
+        env:
+          GH_OAUTH_CLIENT_ID: ${{ secrets.GH_OAUTH_CLIENT_ID }}
+          GH_OAUTH_CLIENT_SECRET: ${{ secrets.GH_OAUTH_CLIENT_SECRET }}
+          RELAY_AGENT_SECRET: ${{ secrets.RELAY_AGENT_SECRET }}
+      - run: npm ci
+      - name: Find or create the KV namespace
+        run: |
+          ID=$(npx wrangler kv namespace list | python3 -c "import sys,json;print(next((n['id'] for n in json.load(sys.stdin) if n['title']=='lemida-relay-OAUTH_KV'),''))")
+          if [ -z "$ID" ]; then
+            npx wrangler kv namespace create OAUTH_KV >/dev/null
+            ID=$(npx wrangler kv namespace list | python3 -c "import sys,json;print(next(n['id'] for n in json.load(sys.stdin) if n['title']=='lemida-relay-OAUTH_KV'))")
+          fi
+          sed -i "s/REPLACE_WITH_KV_NAMESPACE_ID/$ID/" wrangler.toml
+      - name: Deploy Worker
+        run: npx wrangler deploy --var "GITHUB_CLIENT_ID:${{ secrets.GH_OAUTH_CLIENT_ID }}" --var "ALLOWED_GITHUB_USER:${{ vars.ALLOWED_GITHUB_USER || 'oren894' }}"
+      - name: Set Worker secrets
+        run: |
+          printf %s "$GH_OAUTH_CLIENT_SECRET" | npx wrangler secret put GITHUB_CLIENT_SECRET
+          printf %s "$RELAY_AGENT_SECRET" | npx wrangler secret put AGENT_SECRET
+        env:
+          GH_OAUTH_CLIENT_SECRET: ${{ secrets.GH_OAUTH_CLIENT_SECRET }}
+          RELAY_AGENT_SECRET: ${{ secrets.RELAY_AGENT_SECRET }}
