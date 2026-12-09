@@ -520,30 +520,127 @@ const pageHeaders = () => new Headers({
   "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
 });
 
+// ---------------------------------------------------------------- pages (no JavaScript: language toggle is CSS-only)
+const CSS = `
+:root{--bg:#f3f5fb;--card:#fff;--ink:#1b2333;--muted:#5b6578;--brand:#4f46e5;--brand2:#7c3aed;--ok:#0f7b3f;--err:#b42318;--line:#e3e7f0;--code:#eef1f8}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1320;--card:#171e2e;--ink:#e8ecf5;--muted:#9aa5bd;--line:#2a3347;--brand:#8b83ff;--brand2:#b794ff;--code:#0f1524;--ok:#4ade80;--err:#f87171}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans Hebrew",Arial,sans-serif}
+input.r{position:absolute;opacity:0;pointer-events:none}
+header{background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff;padding:2.4rem 1rem 3.6rem;text-align:center}
+header h1{margin:.2rem 0 .3rem;font-size:2rem;letter-spacing:-.02em}
+header p{margin:0;opacity:.92}
+.lang{display:flex;justify-content:center;gap:.4rem;margin-top:1.1rem}
+.lang label{cursor:pointer;padding:.3rem 1rem;border-radius:999px;border:1px solid rgba(255,255,255,.6);font-size:.9rem;user-select:none}
+#l-he:checked ~ header label[for=l-he],#l-en:checked ~ header label[for=l-en]{background:#fff;color:var(--brand);font-weight:700}
+#l-he:checked ~ header .en,#l-he:checked ~ main .en{display:none}
+#l-en:checked ~ header .he,#l-en:checked ~ main .he{display:none}
+.he{direction:rtl;text-align:right}
+main{max-width:740px;margin:-2.2rem auto 3rem;padding:0 1rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:1.4rem 1.6rem;margin-bottom:1rem;box-shadow:0 8px 28px rgba(20,30,70,.09)}
+.card h2{margin:.1rem 0 .7rem;font-size:1.2rem}
+.card p{margin:.5rem 0}
+.muted{color:var(--muted);font-size:.93rem}
+ol.steps{list-style:none;counter-reset:s;padding:0;margin:.6rem 0}
+ol.steps li{counter-increment:s;position:relative;padding:.15rem 0 .9rem 2.6rem}
+.he ol.steps li{padding:.15rem 2.6rem .9rem 0}
+ol.steps li::before{content:counter(s);position:absolute;left:0;top:.05rem;width:1.9rem;height:1.9rem;border-radius:50%;background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff;font-weight:700;font-size:.9rem;display:grid;place-items:center}
+.he ol.steps li::before{left:auto;right:0}
+code,pre{background:var(--code);border-radius:8px;direction:ltr;text-align:left;font:.88rem ui-monospace,Menlo,Consolas,monospace}
+code{padding:.1rem .4rem;word-break:break-all;unicode-bidi:isolate}
+pre{padding:.8rem 1rem;white-space:pre-wrap;word-break:break-all;unicode-bidi:isolate}
+header .he,header .en{text-align:center}
+b,a{unicode-bidi:isolate}
+.btn{display:inline-block;background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff;border:0;border-radius:10px;padding:.65rem 1.3rem;font:inherit;font-weight:600;text-decoration:none;cursor:pointer}
+.btn.ghost{background:transparent;color:var(--brand);border:1px solid var(--brand)}
+input[type=password]{width:100%;padding:.7rem .9rem;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;direction:ltr}
+.note{background:var(--card);border-radius:12px;padding:.7rem 1rem;margin-bottom:1rem;border:1px solid var(--line);box-shadow:0 4px 16px rgba(20,30,70,.08)}
+.ok{color:var(--ok);border-color:var(--ok)}.err{color:var(--err);border-color:var(--err)}
+.warn{background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.5);border-radius:12px;padding:.6rem 1rem}
+details summary{cursor:pointer;font-weight:600}
+a{color:var(--brand)}
+`;
+
+const t = (he, en, tag = "div") =>
+  `<${tag} class="he" lang="he" dir="rtl">${he}</${tag}><${tag} class="en" lang="en">${en}</${tag}>`;
+
+const LAUNCH = "https://lemida.biu.ac.il/admin/tool/mobile/launch.php?service=moodle_mobile_app&passport=123&urlscheme=moodlemobile";
+
+function layout(req, { title, subtitle, body }) {
+  const he = /^\s*he/i.test(req.headers.get("Accept-Language") ?? "");
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(title)}</title><style>${CSS}</style></head><body>
+<input class="r" type="radio" name="lang" id="l-he"${he ? " checked" : ""}><input class="r" type="radio" name="lang" id="l-en"${he ? "" : " checked"}>
+<header><h1>${title}</h1><p>${subtitle}</p>
+<div class="lang"><label for="l-he">עברית</label><label for="l-en">English</label></div></header>
+<main>${body}</main></body></html>`;
+}
+
+function tokenGuide() {
+  const he = `<ol class="steps">
+<li>היכנס ל-<a href="https://lemida.biu.ac.il" target="_blank" rel="noopener">למידה</a> בדפדפן במחשב (כרום או אדג׳), כרגיל.</li>
+<li>באותה כרטיסייה לחץ <code>F12</code> ופתח את לשונית <b>Network</b>. סמן <b>Keep log</b> (או Preserve log), ובמסנן בחר <b>Doc</b>.</li>
+<li>הדבק בשורת הכתובת של <b>אותה כרטיסייה</b> את הכתובת הבאה ולחץ Enter:<pre>${LAUNCH}</pre>
+הדף יישאר ריק. זה תקין.</li>
+<li>ברשימה יופיעו <code>launch.php</code> ומתחתיו בקשה אדומה (Cancelled) ששמה מתחיל ב-<code>token=</code> – לחץ עליה קליק ימני, בחר <b>Copy</b> ואז <b>Copy URL</b>.</li>
+<li>הדבק את מה שהעתקת בתיבה למטה (מתאים גם הקישור המלא שמתחיל ב-<code>moodlemobile://</code>).</li></ol>
+<p class="warn">הטוקן הוא כמו סיסמה לחשבון שלך בלמידה. אל תשתף אותו, ואחרי שתסיים אפשר להפיק חדש ולבטל את הישן.</p>`;
+  const en = `<ol class="steps">
+<li>Sign in to <a href="https://lemida.biu.ac.il" target="_blank" rel="noopener">Lemida</a> in a desktop browser (Chrome or Edge), as usual.</li>
+<li>In that same tab press <code>F12</code> and open the <b>Network</b> tab. Tick <b>Keep log</b> (Preserve log) and choose the <b>Doc</b> filter.</li>
+<li>Paste this address into the address bar of <b>that same tab</b> and press Enter:<pre>${LAUNCH}</pre>
+The page stays blank. That is normal.</li>
+<li>The list shows <code>launch.php</code> and, below it, a red (Cancelled) request whose name starts with <code>token=</code>. Right-click it → <b>Copy</b> → <b>Copy URL</b>.</li>
+<li>Paste what you copied into the box below (the full <code>moodlemobile://token=…</code> link is fine).</li></ol>
+<p class="warn">The token works like a password for your Lemida account. Never share it, and rotate it when you are done.</p>`;
+  return `<section class="card"><h2>${t("איך מוציאים את הטוקן", "How to get your token", "span")}</h2>${t(he, en)}</section>`;
+}
+
+async function landingPage(req) {
+  const origin = new URL(req.url).origin;
+  return new Response(layout(req, {
+    title: "Lemida × Claude",
+    subtitle: t("למידה של בר-אילן עבור Claude", "Bar-Ilan Lemida for Claude", "span"),
+    body: `<section class="card"><h2>${t("מה זה", "What is this", "span")}</h2>${t(
+      "קונקטור שמאפשר ל-Claude לקרוא את הקורסים והמטלות שלך בלמידה, ובאישור שלך גם להגיש מטלות.",
+      "A connector that lets Claude read your Lemida courses and assignments, and, with your approval, submit work.")}
+<p><a class="btn" href="/setup">${t("התחברות עם GitHub", "Sign in with GitHub", "span")}</a></p></section>
+${tokenGuide()}
+<section class="card"><h2>${t("חיבור ל-Claude", "Add it to Claude", "span")}</h2>${t(
+      `ב-Claude פתח <b dir="ltr">Settings → Connectors → Add custom connector</b>. שם: <code>Lemida</code>, כתובת:<pre>${escapeHtml(origin)}/mcp</pre>`,
+      `In Claude: Settings → Connectors → Add custom connector. Name: <code>Lemida</code>, URL:<pre>${escapeHtml(origin)}/mcp</pre>`)}</section>`,
+  }), { headers: pageHeaders() });
+}
+
 async function setupPage(req, env, userId, login, message) {
   const origin = new URL(req.url).origin;
   const has = !!(await loadToken(env, userId));
   const secret = `${userId}.${await hmacHex(env.AGENT_SECRET, String(userId))}`;
   const wsUrl = origin.replace(/^http/, "ws") + "/agent";
-  return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Lemida connector</title><style>body{font:16px system-ui;max-width:640px;margin:2rem auto;padding:0 1rem}
-input[type=password]{width:100%;padding:.5rem}code,pre{background:#eee;padding:.2rem .4rem;overflow:auto}.ok{color:#080}.err{color:#b00}</style>
-<h1>Hi ${escapeHtml(login)}</h1>
-${message ? `<p class="${message.startsWith("OK") ? "ok" : "err"}">${escapeHtml(message)}</p>` : ""}
-<h2>1. Your Lemida token ${has ? '<span class="ok">(saved)</span>' : ""}</h2>
+  const msg = message ? `<div class="note ${message.startsWith("OK") ? "ok" : "err"}">${escapeHtml(message)}</div>` : "";
+  const status = has ? `<span class="ok">✓ ${t("שמור", "saved", "span")}</span>` : "";
+  return new Response(layout(req, {
+    title: `Hi ${escapeHtml(login)}`,
+    subtitle: t("למידה × Claude", "Lemida × Claude", "span"),
+    body: `${msg}${tokenGuide()}
+<section class="card"><h2>${t("הטוקן שלך", "Your token", "span")} ${status}</h2>
 <form method="post" action="/setup/token" autocomplete="off">
-<p>Paste the token (or the whole <code>moodlemobile://token=...</code> link). It is encrypted before it is stored, and only used to read your Lemida.</p>
-<input type="password" name="token" required placeholder="token" autocomplete="off">
-<p><button>Save token</button></p></form>
-${has ? '<form method="post" action="/setup/delete"><button>Delete my saved token</button></form>' : ""}
-<h2>2. Add the connector in Claude</h2>
-<p>Settings &rarr; Connectors &rarr; Add custom connector, URL: <code>${escapeHtml(origin)}/mcp</code></p>
-<details><summary>Alternative: run an agent on your own computer instead of saving the token</summary>
+${t("הדבק כאן את הטוקן (או את כל הקישור). הוא מוצפן לפני השמירה ומשמש רק לקריאת הלמידה שלך.",
+    "Paste the token (or the whole link). It is encrypted before it is stored and only used to read your Lemida.")}
+<p><input type="password" name="token" required placeholder="moodlemobile://token=…" autocomplete="off"></p>
+<p><button class="btn">${t("שמור", "Save token", "span")}</button></p></form>
+${has ? `<form method="post" action="/setup/delete"><button class="btn ghost">${t("מחק את הטוקן השמור", "Delete my saved token", "span")}</button></form>` : ""}</section>
+<section class="card"><h2>${t("הוספה ל-Claude", "Add it to Claude", "span")}</h2>${t(
+      `פתח <b dir="ltr">Settings → Connectors → Add custom connector</b>. שם: <code>Lemida</code>, כתובת:<pre>${escapeHtml(origin)}/mcp</pre>`,
+      `Settings → Connectors → Add custom connector. Name: <code>Lemida</code>, URL:<pre>${escapeHtml(origin)}/mcp</pre>`)}</section>
+<section class="card"><details><summary>${t("חלופה: להריץ agent על המחשב שלך", "Alternative: run an agent on your own computer", "span")}</summary>
+${t("הטוקן נשאר אצלך ואינו נשלח לשרת.", "Your token stays on your computer and is never sent to the server.")}
 <pre>pip install "mcp&lt;2" httpx websockets
 export RELAY_URL=${escapeHtml(wsUrl)}
 export AGENT_SECRET=${escapeHtml(secret)}
 export MOODLE_TOKEN='YOUR_LEMIDA_TOKEN'
-python lemida_relay/agent.py</pre></details>`, { headers: pageHeaders() });
+python lemidamcp/agent.py</pre></details></section>`,
+  }), { headers: pageHeaders() });
 }
 
 async function setupToken(req, env, forceDelete = false) {
@@ -580,6 +677,7 @@ const defaultHandler = {
       }
       return hubFor(env, userId).fetch(req);
     }
+    if (url.pathname === "/") return landingPage(req);
     if (url.pathname === "/setup") return setupStart(req, env);
     if (url.pathname === "/callback/setup") return setupCallback(req, env);
     if (url.pathname === "/setup/token" && req.method === "POST") return setupToken(req, env);
