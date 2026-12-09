@@ -109,10 +109,38 @@ const TOOLS = [
         content: { type: "string", description: "File content as plain text." },
         content_base64: { type: "string", description: "File content as base64, for binary files." } }, required: ["filename"] } },
       final: { type: "boolean", description: "Also submit for grading (default false: keep as draft)." },
+      accept_statement: { type: "boolean", description: "Whether the user accepts the assignment's submission statement/declaration. Required when final=true and the assignment has a statement; call get_submission_requirements, read it to the user and ask - never assume." },
       confirm: { type: "boolean", description: "Must be true to actually send." } }, required: ["assignment_id"] } },
+  { name: "get_submission_requirements",
+    description: "Before submitting: show what an assignment asks for - the submission statement / declaration text (e.g. the AI-use declaration the user must accept), accepted submission types, team/draft settings. Read the statement to the user and ASK what to tick or write; never decide for them.",
+    inputSchema: { type: "object", properties: { assignment_id: { type: "integer" }, course_id: { type: "integer", description: "Optional, speeds up the lookup." } }, required: ["assignment_id"] } },
+  { name: "download_file",
+    description: "Download a file from Lemida (an assignment attachment or course file) using the url from get_assignments / get_course_contents. Text is returned as text, images as images, PDFs and other files as an embedded resource. Only Lemida URLs are allowed.",
+    inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] } },
   { name: "get_course_contents", description: "List the sections and modules (files, links, activities) of a course.",
     inputSchema: { type: "object", properties: { course_id: { type: "integer" } }, required: ["course_id"] } },
 ];
+
+async function downloadFile(env, token, url) {
+  const base = moodleBase(env);
+  const u = new URL(String(url));
+  if (u.origin !== new URL(base).origin) throw new Error("Only Lemida URLs can be downloaded.");
+  if (!u.pathname.includes("/webservice/") && u.pathname.includes("/pluginfile.php/")) u.pathname = u.pathname.replace("/pluginfile.php/", "/webservice/pluginfile.php/");
+  u.searchParams.set("token", token);
+  const res = await fetch(u, { redirect: "manual", headers: { "User-Agent": "Mozilla/5.0 lemida-relay" } });
+  if (res.status >= 300) throw new LemidaBlocked(`Download was not answered like Moodle (HTTP ${res.status}).`);
+  const mime = (res.headers.get("content-type") ?? "application/octet-stream").split(";")[0].trim();
+  if (mime === "application/json") throw new Error(`Lemida refused the download: ${(await res.text()).slice(0, 200)}`);
+  const buf = new Uint8Array(await res.arrayBuffer());
+  if (buf.length > 8_000_000) throw new Error(`File is too large (${buf.length} bytes).`);
+  const name = decodeURIComponent(u.pathname.split("/").pop() ?? "file");
+  if (mime.startsWith("text/") || mime === "application/xml") return { __content: [{ type: "text", text: new TextDecoder().decode(buf) }] };
+  let bin = ""; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  const b64 = btoa(bin);
+  if (mime.startsWith("image/")) return { __content: [{ type: "image", data: b64, mimeType: mime }] };
+  return { __content: [{ type: "text", text: `${name} (${mime}, ${buf.length} bytes)` },
+    { type: "resource", resource: { uri: `lemida-file:///${encodeURIComponent(name)}`, mimeType: mime, blob: b64 } }] };
+}
 
 async function directTool(env, token, name, a = {}) {
   switch (name) {
@@ -129,16 +157,19 @@ async function directTool(env, token, name, a = {}) {
       const r = await moodle(env, token, "mod_assign_get_assignments", a.course_id != null ? { "courseids[0]": a.course_id } : {});
       return (r.courses ?? []).flatMap((c) => (c.assignments ?? []).map((x) => ({
         course: c.fullname, course_id: c.id, assignment_id: x.id, name: x.name, duedate: x.duedate,
-        description: x.intro ?? "", files: (x.introattachments ?? []).map((f) => ({ name: f.filename, url: f.fileurl })),
+        description: x.intro ?? "", requires_statement: !!x.requiresubmissionstatement, files: (x.introattachments ?? []).map((f) => ({ name: f.filename, url: f.fileurl })),
       })));
     }
     case "submit_assignment": {
       const files = a.files ?? [];
       if (!files.length && !a.text) throw new Error("Provide text and/or files to submit.");
       const bytesOf = (f) => f.content_base64 ? Uint8Array.from(atob(f.content_base64), (c) => c.charCodeAt(0)) : enc.encode(f.content ?? "");
+      if (a.final && a.accept_statement === undefined) {
+        throw new Error("final=true needs accept_statement (true/false). Call get_submission_requirements, read the declaration to the user, ask what to tick, then pass their answer.");
+      }
       if (a.confirm !== true) {
         return { submitted: false, preview: { assignment_id: a.assignment_id, text_chars: (a.text ?? "").length,
-          files: files.map((f) => ({ filename: f.filename, bytes: bytesOf(f).length })), final: !!a.final },
+          files: files.map((f) => ({ filename: f.filename, bytes: bytesOf(f).length })), final: !!a.final, accept_statement: a.accept_statement ?? null },
           note: "Nothing was sent. Show this to the user; call again with confirm=true only after they agree." };
       }
       let itemid = 0;
@@ -162,16 +193,32 @@ async function directTool(env, token, name, a = {}) {
       const saved = await moodle(env, token, "mod_assign_save_submission", params);
       const result = { submitted: true, saved: true, final: false, warnings: saved };
       if (a.final) {
-        result.final_warnings = await moodle(env, token, "mod_assign_submit_for_grading", { assignmentid: a.assignment_id, acceptsubmissionstatement: 1 });
+        result.final_warnings = await moodle(env, token, "mod_assign_submit_for_grading", { assignmentid: a.assignment_id, acceptsubmissionstatement: a.accept_statement === true ? 1 : 0 });
         result.final = true;
       }
       return result;
     }
+    case "get_submission_requirements": {
+      const r = await moodle(env, token, "mod_assign_get_assignments", a.course_id != null ? { "courseids[0]": a.course_id } : {});
+      const x = (r.courses ?? []).flatMap((c) => c.assignments ?? []).find((y) => y.id === a.assignment_id);
+      if (!x) throw new Error("Assignment not found (pass course_id, or check the id).");
+      return {
+        assignment_id: x.id, name: x.name, duedate: x.duedate,
+        requires_submission_statement: !!x.requiresubmissionstatement,
+        submission_statement: x.submissionstatement ?? null,
+        requires_final_submit_button: !!x.submissiondrafts, team_submission: !!x.teamsubmission,
+        enabled_submission_types: (x.configs ?? []).filter((c) => c.subtype === "assignsubmission" && c.name === "enabled" && c.value === "1").map((c) => c.plugin),
+        configs: x.configs ?? [],
+        note: "Read the statement to the user and ask what to accept/write. Declarations that are typed into the Lemida page itself (not a Moodle submission statement) may have to be filled in on the site.",
+      };
+    }
+    case "download_file": return downloadFile(env, token, a.url);
     case "get_submission_status":
       return moodle(env, token, "mod_assign_get_submission_status", { assignid: a.assignment_id });
     case "get_course_contents": {
       const secs = await moodle(env, token, "core_course_get_contents", { courseid: a.course_id });
-      return secs.map((x) => ({ section: x.name, modules: (x.modules ?? []).map((m) => ({ name: m.name, type: m.modname, url: m.url })) }));
+      return secs.map((x) => ({ section: x.name, modules: (x.modules ?? []).map((m) => ({ name: m.name, type: m.modname, url: m.url,
+        files: (m.contents ?? []).filter((c) => c.type === "file").map((c) => ({ name: c.filename, url: c.fileurl, bytes: c.filesize })) })) }));
     }
     default:
       throw new Error(`Unknown tool: ${name}`);
@@ -317,7 +364,7 @@ async function handleRpc(msg, ctx) {
       return rpcResult(id, {
         protocolVersion: params?.protocolVersion ?? "2025-03-26",
         capabilities: { tools: {} },
-        serverInfo: { name: "Lemida", title: "Lemida (Bar-Ilan)", version: "3.1.0" },
+        serverInfo: { name: "Lemida", title: "Lemida (Bar-Ilan)", version: "3.2.0" },
       });
     case "ping":
       return rpcResult(id, {});
@@ -342,6 +389,7 @@ async function handleRpc(msg, ctx) {
       if (token) {
         try {
           const out = await directTool(env, token, params?.name, params?.arguments ?? {});
+          if (out && out.__content) return rpcResult(id, { content: out.__content, isError: false });
           return rpcResult(id, { content: [{ type: "text", text: JSON.stringify(out, null, 2) }], isError: false });
         } catch (e) { return fail(`${e.message}`); }
       }
