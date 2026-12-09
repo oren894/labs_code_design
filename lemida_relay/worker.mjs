@@ -89,6 +89,23 @@ async function moodle(env, token, fn, params = {}) {
   return data;
 }
 
+const GUIDE = `Lemida (Bar-Ilan Moodle) connector - how to work with it.
+
+FIRST: if a tool says the token is missing, ask the user to open the /setup page of this connector or give the token, then call set_lemida_token. Never ask the user for passwords or browser cookies.
+
+Typical homework flow:
+1. list_courses -> course ids.
+2. get_assignments(course_id) -> assignment_id, due date, description, attachments (files[].url). The description may hold the instructions.
+3. download_file(url) for each attachment (PDF/ZIP/text). Use the url exactly as returned; the token is added for you. Also get_course_contents(course_id) lists files of course modules (modules[].files[].url).
+4. Solve the work. Show the user the result and let them review it.
+5. get_submission_requirements(assignment_id): read the submission statement / declaration (e.g. AI-use declaration) to the user and ASK what to accept or write. Never accept declarations on the user's behalf without asking.
+6. submit_assignment(assignment_id, files/text, confirm=false) -> preview. Show it to the user. Only after they agree call again with confirm=true. final=false keeps it as a draft; final=true submits for grading (needs accept_statement true/false from the user).
+7. get_submission_status(assignment_id) to verify.
+
+Anything else in Lemida: moodle_api(function, params) calls any Moodle web service function the user's token may use (grades: gradereport_user_get_grade_items; calendar: core_calendar_get_calendar_upcoming_view; forums: mod_forum_get_forums_by_courses, mod_forum_get_forum_discussions; quizzes: mod_quiz_get_quizzes_by_courses; messages: core_message_get_conversations; notifications; course completion...). Functions whose names contain get/list/search/check run directly; every other function is only previewed until confirm=true, and you must ask the user first. Use list_moodle_functions to see what this site allows.
+
+Notes: Lemida sits behind bot protection; if a call returns an HTTP 3xx/403 message, retry once slowly and tell the user instead of looping. Pace multiple downloads. Dates are unix timestamps (Asia/Jerusalem).`;
+
 const TOOLS = [
   { name: "set_lemida_token", description: "Save the user's Lemida (Moodle mobile) token so the other tools work. Accepts the raw token or the whole moodlemobile://token=... link. The token is validated, then stored encrypted.",
     inputSchema: { type: "object", properties: { token: { type: "string" } }, required: ["token"] } },
@@ -111,6 +128,13 @@ const TOOLS = [
       final: { type: "boolean", description: "Also submit for grading (default false: keep as draft)." },
       accept_statement: { type: "boolean", description: "Whether the user accepts the assignment's submission statement/declaration. Required when final=true and the assignment has a statement; call get_submission_requirements, read it to the user and ask - never assume." },
       confirm: { type: "boolean", description: "Must be true to actually send." } }, required: ["assignment_id"] } },
+  { name: "describe_lemida", description: "READ THIS FIRST. Explains how to use this connector: the homework workflow (find, download, solve, declaration, submit) and what else can be done in Lemida.",
+    inputSchema: { type: "object", properties: {} } },
+  { name: "list_moodle_functions", description: "List the Moodle web-service function names the user's token may call (for moodle_api).",
+    inputSchema: { type: "object", properties: { filter: { type: "string", description: "Substring filter, e.g. 'forum'." } } } },
+  { name: "moodle_api",
+    description: "Call any Moodle web-service function (grades, calendar, forums, quizzes, messages, ...). Read-type functions (get/list/search/check in the name) run directly. Any other function only returns a preview until confirm=true - ask the user before confirming. params may be nested objects/arrays; they are flattened to Moodle's a[0][b]=... form.",
+    inputSchema: { type: "object", properties: { function: { type: "string" }, params: { type: "object" }, confirm: { type: "boolean" } }, required: ["function"] } },
   { name: "get_submission_requirements",
     description: "Before submitting: show what an assignment asks for - the submission statement / declaration text (e.g. the AI-use declaration the user must accept), accepted submission types, team/draft settings. Read the statement to the user and ASK what to tick or write; never decide for them.",
     inputSchema: { type: "object", properties: { assignment_id: { type: "integer" }, course_id: { type: "integer", description: "Optional, speeds up the lookup." } }, required: ["assignment_id"] } },
@@ -213,6 +237,27 @@ async function directTool(env, token, name, a = {}) {
       };
     }
     case "download_file": return downloadFile(env, token, a.url);
+    case "describe_lemida": return { __content: [{ type: "text", text: GUIDE }] };
+    case "list_moodle_functions": {
+      const i = await moodle(env, token, "core_webservice_get_site_info");
+      const f = (i.functions ?? []).map((x) => x.name).filter((n) => !a.filter || n.includes(a.filter));
+      return { count: f.length, functions: f };
+    }
+    case "moodle_api": {
+      const fn = String(a.function ?? "");
+      if (!/^[a-z0-9_]+$/.test(fn)) throw new Error("Bad function name.");
+      const flat = {};
+      const walk = (v, k) => {
+        if (v !== null && typeof v === "object") for (const [kk, vv] of Object.entries(v)) walk(vv, k ? `${k}[${kk}]` : kk);
+        else flat[k] = typeof v === "boolean" ? (v ? "1" : "0") : String(v);
+      };
+      walk(a.params ?? {}, "");
+      delete flat[""];
+      if (!/_(get|list|search|check|is|has|fetch|view)_|_(get|list|search)$/.test(fn) && a.confirm !== true) {
+        return { executed: false, function: fn, params: flat, note: "This function may change data. Nothing was sent. Show it to the user and call again with confirm=true only after they agree." };
+      }
+      return moodle(env, token, fn, flat);
+    }
     case "get_submission_status":
       return moodle(env, token, "mod_assign_get_submission_status", { assignid: a.assignment_id });
     case "get_course_contents": {
@@ -364,7 +409,8 @@ async function handleRpc(msg, ctx) {
       return rpcResult(id, {
         protocolVersion: params?.protocolVersion ?? "2025-03-26",
         capabilities: { tools: {} },
-        serverInfo: { name: "Lemida", title: "Lemida (Bar-Ilan)", version: "3.2.0" },
+        serverInfo: { name: "Lemida", title: "Lemida (Bar-Ilan)", version: "3.3.0" },
+        instructions: "Lemida (Bar-Ilan Moodle). Call describe_lemida first for the workflow. Never submit or accept declarations without showing the user and asking.",
       });
     case "ping":
       return rpcResult(id, {});
