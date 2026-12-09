@@ -70,8 +70,10 @@ async function loadToken(env, userId) {
 }
 
 class LemidaBlocked extends Error {}
+const moodleBase = (env) => (env.MOODLE_URL || "https://lemida.biu.ac.il").replace(/\/$/, "");
+
 async function moodle(env, token, fn, params = {}) {
-  const base = (env.MOODLE_URL || "https://lemida.biu.ac.il").replace(/\/$/, "");
+  const base = moodleBase(env);
   const res = await fetch(`${base}/webservice/rest/server.php`, {
     method: "POST",
     redirect: "manual",
@@ -97,6 +99,17 @@ const TOOLS = [
     inputSchema: { type: "object", properties: { course_id: { type: "integer" } } } },
   { name: "get_submission_status", description: "Show whether the user already submitted a given assignment.",
     inputSchema: { type: "object", properties: { assignment_id: { type: "integer" } }, required: ["assignment_id"] } },
+  { name: "submit_assignment",
+    description: "Submit work for a Lemida assignment: upload files and/or online text, saved as the user's submission. ALWAYS show the user exactly what will be sent and get their agreement first; without confirm=true nothing is sent and only a preview is returned. final=true also submits for grading, which usually cannot be undone.",
+    inputSchema: { type: "object", properties: {
+      assignment_id: { type: "integer" },
+      text: { type: "string", description: "Online text answer (optional)." },
+      files: { type: "array", items: { type: "object", properties: {
+        filename: { type: "string" },
+        content: { type: "string", description: "File content as plain text." },
+        content_base64: { type: "string", description: "File content as base64, for binary files." } }, required: ["filename"] } },
+      final: { type: "boolean", description: "Also submit for grading (default false: keep as draft)." },
+      confirm: { type: "boolean", description: "Must be true to actually send." } }, required: ["assignment_id"] } },
   { name: "get_course_contents", description: "List the sections and modules (files, links, activities) of a course.",
     inputSchema: { type: "object", properties: { course_id: { type: "integer" } }, required: ["course_id"] } },
 ];
@@ -118,6 +131,41 @@ async function directTool(env, token, name, a = {}) {
         course: c.fullname, course_id: c.id, assignment_id: x.id, name: x.name, duedate: x.duedate,
         description: x.intro ?? "", files: (x.introattachments ?? []).map((f) => ({ name: f.filename, url: f.fileurl })),
       })));
+    }
+    case "submit_assignment": {
+      const files = a.files ?? [];
+      if (!files.length && !a.text) throw new Error("Provide text and/or files to submit.");
+      const bytesOf = (f) => f.content_base64 ? Uint8Array.from(atob(f.content_base64), (c) => c.charCodeAt(0)) : enc.encode(f.content ?? "");
+      if (a.confirm !== true) {
+        return { submitted: false, preview: { assignment_id: a.assignment_id, text_chars: (a.text ?? "").length,
+          files: files.map((f) => ({ filename: f.filename, bytes: bytesOf(f).length })), final: !!a.final },
+          note: "Nothing was sent. Show this to the user; call again with confirm=true only after they agree." };
+      }
+      let itemid = 0;
+      for (const f of files) {
+        const fd = new FormData();
+        fd.set("token", token); fd.set("filearea", "draft"); fd.set("itemid", String(itemid));
+        fd.set("file_1", new Blob([bytesOf(f)]), f.filename);
+        const res = await fetch(`${moodleBase(env)}/webservice/upload.php`, { method: "POST", body: fd, redirect: "manual", headers: { "User-Agent": "Mozilla/5.0 lemida-relay" } });
+        if (res.status >= 300 || !(res.headers.get("content-type") ?? "").includes("json")) throw new LemidaBlocked(`Upload was not answered like Moodle (HTTP ${res.status}).`);
+        const out = await res.json();
+        if (!Array.isArray(out) || !out[0]?.itemid) throw new Error(`Upload failed: ${out?.error ?? JSON.stringify(out).slice(0, 200)}`);
+        itemid = out[0].itemid;
+      }
+      const params = { assignmentid: a.assignment_id };
+      if (files.length) params["plugindata[files_filemanager]"] = itemid;
+      if (a.text) {
+        params["plugindata[onlinetext_editor][text]"] = a.text;
+        params["plugindata[onlinetext_editor][format]"] = "1";
+        params["plugindata[onlinetext_editor][itemid]"] = "0";
+      }
+      const saved = await moodle(env, token, "mod_assign_save_submission", params);
+      const result = { submitted: true, saved: true, final: false, warnings: saved };
+      if (a.final) {
+        result.final_warnings = await moodle(env, token, "mod_assign_submit_for_grading", { assignmentid: a.assignment_id, acceptsubmissionstatement: 1 });
+        result.final = true;
+      }
+      return result;
     }
     case "get_submission_status":
       return moodle(env, token, "mod_assign_get_submission_status", { assignid: a.assignment_id });
@@ -269,7 +317,7 @@ async function handleRpc(msg, ctx) {
       return rpcResult(id, {
         protocolVersion: params?.protocolVersion ?? "2025-03-26",
         capabilities: { tools: {} },
-        serverInfo: { name: "lemidamcp", version: "3.0.0" },
+        serverInfo: { name: "Lemida", title: "Lemida (Bar-Ilan)", version: "3.1.0" },
       });
     case "ping":
       return rpcResult(id, {});

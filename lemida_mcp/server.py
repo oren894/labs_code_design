@@ -111,6 +111,58 @@ def get_submission_status(assignment_id: int) -> dict:
 
 
 @mcp.tool()
+def submit_assignment(
+    assignment_id: int,
+    text: str | None = None,
+    files: list[dict] | None = None,
+    final: bool = False,
+    confirm: bool = False,
+) -> dict:
+    """Submit work for an assignment (files and/or online text). files: [{filename, content | content_base64}].
+    ALWAYS show the user exactly what will be sent and get agreement first. Without confirm=true nothing is
+    sent (preview only). final=true also submits for grading, which usually cannot be undone."""
+    files = files or []
+    if not files and not text:
+        raise RuntimeError("Provide text and/or files to submit.")
+
+    def data(f):
+        return base64.b64decode(f["content_base64"]) if f.get("content_base64") else f.get("content", "").encode()
+
+    if not confirm:
+        return {
+            "submitted": False,
+            "preview": {"assignment_id": assignment_id, "text_chars": len(text or ""),
+                        "files": [{"filename": f["filename"], "bytes": len(data(f))} for f in files], "final": final},
+            "note": "Nothing was sent. Show this to the user; call again with confirm=true only after they agree.",
+        }
+    itemid = 0
+    for f in files:
+        r = httpx.post(
+            f"{MOODLE_URL}/webservice/upload.php",
+            data={"token": _token(), "filearea": "draft", "itemid": str(itemid)},
+            files={"file_1": (f["filename"], data(f))},
+            timeout=60,
+        )
+        r.raise_for_status()
+        out = r.json()
+        if not isinstance(out, list) or not out or "itemid" not in out[0]:
+            raise RuntimeError(f"Upload failed: {str(out)[:200]}")
+        itemid = out[0]["itemid"]
+    params: dict = {"assignmentid": assignment_id}
+    if files:
+        params["plugindata[files_filemanager]"] = itemid
+    if text:
+        params["plugindata[onlinetext_editor][text]"] = text
+        params["plugindata[onlinetext_editor][format]"] = 1
+        params["plugindata[onlinetext_editor][itemid]"] = 0
+    result = {"submitted": True, "saved": True, "final": False, "warnings": call("mod_assign_save_submission", **params)}
+    if final:
+        result["final_warnings"] = call("mod_assign_submit_for_grading", assignmentid=assignment_id, acceptsubmissionstatement=1)
+        result["final"] = True
+    return result
+
+
+@mcp.tool()
 def get_course_contents(course_id: int) -> list[dict]:
     """List the sections and modules (files, links, activities) of a course."""
     sections = call("core_course_get_contents", courseid=course_id)
