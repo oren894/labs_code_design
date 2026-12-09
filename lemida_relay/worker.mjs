@@ -8,8 +8,8 @@
 //   OAUTH_KV              KV namespace used by the OAuth library
 //   HUB                   Durable Object (relay to the local agent)
 //   ALLOWED_GITHUB_USERS  var: comma-separated GitHub logins, or * for any account
-//   GITHUB_CLIENT_ID      var: GitHub OAuth App client id
-//   GITHUB_CLIENT_SECRET  secret
+//   BROKER_URL           var: the EnICS identity broker, e.g. https://enics-auth.yardencarmi.com
+//   BROKER_CLIENT_ID     var: this app's client id registered in the broker's clients.json
 //   AGENT_SECRET          secret: master key; each user's agent secret is derived from it (see /setup)
 
 import OAuthProvider, { AuthorizationError, CimdFetchError, authorizationErrorRedirect } from "@cloudflare/workers-oauth-provider";
@@ -249,7 +249,43 @@ const apiHandler = {
   },
 };
 
-// ---------------------------------------------------------------- sign-in (GitHub)
+// ---------------------------------------------------------------- EnICS identity broker (GitHub sign-in)
+const b64url = (u8) => b64(u8).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+async function newPkce() {
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(48))); // 64 chars
+  const challenge = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(verifier))));
+  return { verifier, challenge };
+}
+
+function brokerAuthorizeUrl(env, redirectUri, state, challenge) {
+  const u = new URL(`${env.BROKER_URL}/auth/authorize`);
+  u.searchParams.set("client_id", env.BROKER_CLIENT_ID);
+  u.searchParams.set("redirect_uri", redirectUri);
+  u.searchParams.set("state", state);
+  u.searchParams.set("code_challenge", challenge);
+  u.searchParams.set("code_challenge_method", "S256");
+  return u.toString();
+}
+
+// Returns { userId, login } for an active organization member, or null.
+async function brokerExchange(env, redirectUri, code, verifier) {
+  const res = await fetch(`${env.BROKER_URL}/auth/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      grant_type: "authorization_code", client_id: env.BROKER_CLIENT_ID,
+      redirect_uri: redirectUri, code, code_verifier: verifier,
+    }),
+  });
+  if (!res.ok) return null;
+  const who = await res.json();
+  const m = /^github:(\d+)$/.exec(who.subject ?? "");
+  if (!m || who.membership !== "active" || !isAllowed(env, who.username)) return null;
+  return { userId: m[1], login: who.username };
+}
+
+// ---------------------------------------------------------------- sign-in (consent + callbacks)
 function consentPage(details, handle) {
   const name = escapeHtml(details.clientName);
   const origin = details.clientDomain
@@ -283,13 +319,9 @@ async function authorize(req, env) {
       return new Response(null, { status: 302, headers: denied.headers });
     }
     const approved = await oauth.approveConsent(req, handle, {});
-    const { state, headers } = await oauth.beginUpstream(approved.request, { data: {}, headers: approved.headers });
-    const gh = new URL("https://github.com/login/oauth/authorize");
-    gh.searchParams.set("client_id", env.GITHUB_CLIENT_ID);
-    gh.searchParams.set("redirect_uri", `${new URL(req.url).origin}/callback`);
-    gh.searchParams.set("state", state);
-    gh.searchParams.set("allow_signup", "false");
-    headers.set("Location", gh.toString());
+    const pkce = await newPkce();
+    const { state, headers } = await oauth.beginUpstream(approved.request, { data: { verifier: pkce.verifier }, headers: approved.headers });
+    headers.set("Location", brokerAuthorizeUrl(env, `${new URL(req.url).origin}/callback`, state, pkce.challenge));
     return new Response(null, { status: 302, headers });
   } catch (error) {
     if (error instanceof AuthorizationError && error.redirectTo) return Response.redirect(error.redirectTo, 302);
@@ -302,37 +334,23 @@ async function authorize(req, env) {
 async function callback(req, env) {
   const oauth = env.OAUTH_PROVIDER;
   try {
-    const { request: original, headers } = await oauth.finishUpstream(req);
+    const { request: original, data, headers } = await oauth.finishUpstream(req);
     const params = new URL(req.url).searchParams;
     if (params.get("error") || !params.get("code")) {
       headers.set("Location", authorizationErrorRedirect(original, "access_denied"));
       return new Response(null, { status: 302, headers });
     }
-    const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
-      method: "POST",
-      headers: { Accept: "application/json", "Content-Type": "application/json" },
-      body: JSON.stringify({
-        client_id: env.GITHUB_CLIENT_ID,
-        client_secret: env.GITHUB_CLIENT_SECRET,
-        code: params.get("code"),
-        redirect_uri: `${new URL(req.url).origin}/callback`,
-      }),
-    });
-    const { access_token } = await tokenRes.json();
-    const userRes = access_token && await fetch("https://api.github.com/user", {
-      headers: { Authorization: `Bearer ${access_token}`, "User-Agent": "lemida-relay", Accept: "application/vnd.github+json" },
-    });
-    const user = userRes?.ok ? await userRes.json() : null;
-    if (!user || !isAllowed(env, user.login)) {
+    const user = await brokerExchange(env, `${new URL(req.url).origin}/callback`, params.get("code"), data.verifier);
+    if (!user) {
       headers.set("Location", authorizationErrorRedirect(original, "access_denied"));
       return new Response(null, { status: 302, headers });
     }
     const { redirectTo } = await oauth.completeAuthorization({
       request: original,
-      userId: String(user.id),
+      userId: user.userId,
       metadata: {},
       scope: original.scope,
-      props: { login: user.login, userId: String(user.id) }, // the GitHub token is not kept
+      props: { login: user.login, userId: user.userId }, // no GitHub token is involved
     });
     headers.set("Location", redirectTo);
     return new Response(null, { status: 302, headers });
@@ -345,15 +363,14 @@ async function callback(req, env) {
 // ---- /setup: a signed-in user gets their personal agent secret (derived, nothing stored)
 async function setupStart(req, env) {
   const state = crypto.randomUUID() + crypto.randomUUID();
-  await env.OAUTH_KV.put(`setup:${state}`, "1", { expirationTtl: 600 });
-  const gh = new URL("https://github.com/login/oauth/authorize");
-  gh.searchParams.set("client_id", env.GITHUB_CLIENT_ID);
-  gh.searchParams.set("redirect_uri", `${new URL(req.url).origin}/callback/setup`);
-  gh.searchParams.set("state", state);
-  gh.searchParams.set("allow_signup", "false");
+  const pkce = await newPkce();
+  await env.OAUTH_KV.put(`setup:${state}`, pkce.verifier, { expirationTtl: 600 });
   return new Response(null, {
     status: 302,
-    headers: { Location: gh.toString(), "Set-Cookie": `__Host-setup=${state}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600` },
+    headers: {
+      Location: brokerAuthorizeUrl(env, `${new URL(req.url).origin}/callback/setup`, state, pkce.challenge),
+      "Set-Cookie": `__Host-setup=${state}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600`,
+    },
   });
 }
 
@@ -361,26 +378,14 @@ async function setupCallback(req, env) {
   const params = new URL(req.url).searchParams;
   const state = params.get("state") ?? "";
   const cookie = (req.headers.get("Cookie") ?? "").match(/__Host-setup=([^;]+)/)?.[1];
-  const known = state && await env.OAUTH_KV.get(`setup:${state}`);
-  if (!known || cookie !== state || !params.get("code")) return text("Sign-in expired. Open /setup again.");
+  const verifier = state && await env.OAUTH_KV.get(`setup:${state}`);
+  if (!verifier || cookie !== state || !params.get("code")) return text("Sign-in expired. Open /setup again.");
   await env.OAUTH_KV.delete(`setup:${state}`);
   const origin = new URL(req.url).origin;
-  const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
-    method: "POST",
-    headers: { Accept: "application/json", "Content-Type": "application/json" },
-    body: JSON.stringify({
-      client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET,
-      code: params.get("code"), redirect_uri: `${origin}/callback/setup`,
-    }),
-  });
-  const { access_token } = await tokenRes.json();
-  const userRes = access_token && await fetch("https://api.github.com/user", {
-    headers: { Authorization: `Bearer ${access_token}`, "User-Agent": "lemida-relay", Accept: "application/vnd.github+json" },
-  });
-  const user = userRes?.ok ? await userRes.json() : null;
-  if (!user || !isAllowed(env, user.login)) return text("This GitHub account is not allowed.", 403);
-  const sess = await makeSession(env, user.id, user.login);
-  const page = await setupPage(req, env, String(user.id), user.login, "");
+  const user = await brokerExchange(env, `${origin}/callback/setup`, params.get("code"), verifier);
+  if (!user) return text("This account is not allowed.", 403);
+  const sess = await makeSession(env, user.userId, user.login);
+  const page = await setupPage(req, env, user.userId, user.login, "");
   page.headers.append("Set-Cookie", `__Host-sess=${sess}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=1800`);
   page.headers.append("Set-Cookie", "__Host-setup=; Path=/; Secure; HttpOnly; Max-Age=0");
   return page;

@@ -5,7 +5,8 @@ compatibility_flags = ["global_fetch_strictly_public"]
 
 [vars]
 ALLOWED_GITHUB_USERS = "*"   # comma-separated GitHub logins, or * for any account
-GITHUB_CLIENT_ID = "REPLACE_WITH_GITHUB_OAUTH_APP_CLIENT_ID"
+BROKER_URL = "https://enics-auth.yardencarmi.com"
+BROKER_CLIENT_ID = "enics-lemida"
 
 [[durable_objects.bindings]]
 name = "HUB"

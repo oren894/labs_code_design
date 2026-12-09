@@ -14,10 +14,17 @@ claude.ai --(OAuth: you sign in with GitHub)--> Cloudflare Worker --(WebSocket o
      (derived from `AGENT_SECRET` and your GitHub id; nothing per-user is stored).
 - Each person reaches only their own token/agent. GitHub tokens are not kept. "Delete my saved token" is on the page.
 
-## 1. GitHub OAuth App (once)
-GitHub -> Settings -> Developer settings -> OAuth Apps -> New. Homepage: your Worker URL.
-Callback URL: `https://lemida-relay.<your-subdomain>.workers.dev/callback` (the `/callback/setup` page works under it).
-Copy the client id; create a client secret.
+## 1. Sign-in: the EnICS identity broker (no GitHub OAuth App needed)
+Sign-in goes through the lab's broker (`enics-auth-app`), which admits active `enics-labs-auth` members.
+Register this app once in the broker's `clients.json` (then redeploy the broker), with these exact callbacks:
+`https://<worker-host>/callback` and `https://<worker-host>/callback/setup`
+```bash
+node tools/register-client.mjs --id enics-lemida --name 'Lemida relay' \
+  --redirect-uri https://<worker-host>/callback
+node tools/register-client.mjs --id enics-lemida --name 'Lemida relay' --replace \
+  --redirect-uri https://<worker-host>/callback --redirect-uri https://<worker-host>/callback/setup
+```
+(If the tool takes only one `--redirect-uri`, edit `clients.json` by hand.) `BROKER_URL` and `BROKER_CLIENT_ID` are in `wrangler.toml`.
 
 ## 2. Deploy the Worker (once, from your computer)
 ```bash
@@ -25,8 +32,7 @@ cd lemida_relay
 npm install
 npx wrangler login
 npx wrangler kv namespace create OAUTH_KV      # paste the id into wrangler.toml
-# edit wrangler.toml: GITHUB_CLIENT_ID, ALLOWED_GITHUB_USERS
-npx wrangler secret put GITHUB_CLIENT_SECRET
+# edit wrangler.toml if needed: ALLOWED_GITHUB_USERS, BROKER_URL
 openssl rand -hex 32 | tee /dev/stderr | npx wrangler secret put AGENT_SECRET   # master key, keep it private
 npx wrangler deploy
 ```
