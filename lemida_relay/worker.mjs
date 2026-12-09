@@ -5,7 +5,6 @@
 // The Worker never sees any Moodle token.
 //
 // Bindings / config (see README):
-//   OAUTH_KV              KV namespace used by the OAuth library
 //   HUB                   Durable Object (relay to the local agent)
 //   ALLOWED_GITHUB_USERS  var: comma-separated GitHub logins, or * for any account
 //   BROKER_URL           var: the EnICS identity broker, e.g. https://enics-auth.yardencarmi.com
@@ -149,6 +148,67 @@ const escapeHtml = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt
 const rpcResult = (id, result) => ({ jsonrpc: "2.0", id, result });
 const rpcError = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
 
+// ---------------------------------------------------------------- KV replacement on a Durable Object
+// The deploy token may not allow Workers KV, so the OAuth library's "OAUTH_KV" is backed by a
+// SQLite Durable Object that implements the small part of the KV API the library uses.
+export class Store {
+  constructor(ctx) {
+    this.sql = ctx.storage.sql;
+    this.sql.exec("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL, exp INTEGER, meta TEXT)");
+  }
+  async fetch(req) {
+    const { op, key, value, ttl, expiration, metadata, prefix, limit, cursor } = await req.json();
+    const now = Math.floor(Date.now() / 1000);
+    const row = () => {
+      const r = this.sql.exec("SELECT v, exp, meta FROM kv WHERE k = ?", key).toArray()[0];
+      if (r && r.exp !== null && r.exp <= now) { this.sql.exec("DELETE FROM kv WHERE k = ?", key); return null; }
+      return r ?? null;
+    };
+    switch (op) {
+      case "get": { const r = row(); return Response.json({ value: r?.v ?? null, metadata: r?.meta ? JSON.parse(r.meta) : null }); }
+      case "put": {
+        const exp = expiration ?? (ttl ? now + ttl : null);
+        this.sql.exec("INSERT OR REPLACE INTO kv (k, v, exp, meta) VALUES (?, ?, ?, ?)", key, value, exp, metadata == null ? null : JSON.stringify(metadata));
+        return Response.json({});
+      }
+      case "delete": this.sql.exec("DELETE FROM kv WHERE k = ?", key); return Response.json({});
+      case "list": {
+        this.sql.exec("DELETE FROM kv WHERE exp IS NOT NULL AND exp <= ?", now);
+        const like = (prefix ?? "").replace(/[\\%_]/g, "\\$&") + "%";
+        const n = Math.min(limit ?? 1000, 1000);
+        const rows = this.sql.exec("SELECT k, exp, meta FROM kv WHERE k LIKE ? ESCAPE '\\' AND k > ? ORDER BY k LIMIT ?", like, cursor ?? "", n + 1).toArray();
+        const page = rows.slice(0, n);
+        return Response.json({
+          keys: page.map((r) => ({ name: r.k, ...(r.exp !== null ? { expiration: r.exp } : {}), ...(r.meta ? { metadata: JSON.parse(r.meta) } : {}) })),
+          list_complete: rows.length <= n,
+          cursor: rows.length > n ? page[page.length - 1].k : undefined,
+        });
+      }
+    }
+    return new Response("bad op", { status: 400 });
+  }
+}
+
+function storeKV(ns) {
+  const call = async (body) =>
+    (await ns.get(ns.idFromName("kv")).fetch("https://store/", { method: "POST", body: JSON.stringify(body) })).json();
+  const typed = (v, opts) => {
+    const type = typeof opts === "string" ? opts : opts?.type;
+    if (v === null) return null;
+    return type === "json" ? JSON.parse(v) : v;
+  };
+  return {
+    async get(key, opts) { return typed((await call({ op: "get", key })).value, opts); },
+    async getWithMetadata(key, opts) { const r = await call({ op: "get", key }); return { value: typed(r.value, opts), metadata: r.metadata }; },
+    async put(key, value, o = {}) {
+      await call({ op: "put", key, value: typeof value === "string" ? value : String(value),
+        ttl: o.expirationTtl, expiration: o.expiration, metadata: o.metadata });
+    },
+    async delete(key) { await call({ op: "delete", key }); },
+    async list(o = {}) { return call({ op: "list", prefix: o.prefix, limit: o.limit, cursor: o.cursor }); },
+  };
+}
+
 // ---------------------------------------------------------------- relay hub
 export class Hub {
   constructor() {
@@ -206,7 +266,7 @@ async function handleRpc(msg, ctx) {
       return rpcResult(id, {
         protocolVersion: params?.protocolVersion ?? "2025-03-26",
         capabilities: { tools: {} },
-        serverInfo: { name: "lemida-relay", version: "3.0.0" },
+        serverInfo: { name: "lemidamcp", version: "3.0.0" },
       });
     case "ping":
       return rpcResult(id, {});
@@ -489,6 +549,7 @@ function providerFor(origin) {
 
 export default {
   fetch(req, env, ctx) {
-    return providerFor(new URL(req.url).origin).fetch(req, env, ctx);
+    const wrapped = { ...env, OAUTH_KV: storeKV(env.STORE) };
+    return providerFor(new URL(req.url).origin).fetch(req, wrapped, ctx);
   },
 };

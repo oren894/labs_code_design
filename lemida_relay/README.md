@@ -31,23 +31,23 @@ node tools/register-client.mjs --id enics-lemida --name 'Lemida relay' --replace
 cd lemida_relay
 npm install
 npx wrangler login
-npx wrangler kv namespace create OAUTH_KV      # paste the id into wrangler.toml
+
 # edit wrangler.toml if needed: ALLOWED_GITHUB_USERS, BROKER_URL
 openssl rand -hex 32 | tee /dev/stderr | npx wrangler secret put AGENT_SECRET   # master key, keep it private
 npx wrangler deploy
 ```
 
 ## 3. Each person: open /setup
-Open `https://lemida-relay.<your-subdomain>.workers.dev/setup`, sign in with GitHub, and copy the commands it shows.
+Open `https://lemidamcp.<your-subdomain>.workers.dev/setup`, sign in with GitHub, and copy the commands it shows.
 Then run the agent (whenever you want Claude to reach Lemida):
 ```bash
 pip install "mcp<2" httpx websockets
-export RELAY_URL=wss://lemida-relay.<your-subdomain>.workers.dev/agent
+export RELAY_URL=wss://lemidamcp.<your-subdomain>.workers.dev/agent
 export AGENT_SECRET=<personal secret from /setup>
 export MOODLE_TOKEN=<your Lemida token>
 python lemida_relay/agent.py
 ```
 
 ## 4. Add the connector in claude.ai
-Settings -> Connectors -> Add custom connector, URL `https://lemida-relay.<your-subdomain>.workers.dev/mcp`.
+Settings -> Connectors -> Add custom connector, URL `https://lemidamcp.<your-subdomain>.workers.dev/mcp`.
 Claude opens a GitHub sign-in; approve it as the allowed user.

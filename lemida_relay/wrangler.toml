@@ -1,4 +1,4 @@
-name = "lemida-relay"
+name = "lemidamcp"
 main = "worker.mjs"
 compatibility_date = "2025-01-01"
 compatibility_flags = ["global_fetch_strictly_public"]
@@ -6,16 +6,16 @@ compatibility_flags = ["global_fetch_strictly_public"]
 [vars]
 ALLOWED_GITHUB_USERS = "*"   # comma-separated GitHub logins, or * for any account
 BROKER_URL = "https://enics-auth.yardencarmi.com"
-BROKER_CLIENT_ID = "enics-lemida"
+BROKER_CLIENT_ID = "enics-lemidamcp"
 
 [[durable_objects.bindings]]
 name = "HUB"
 class_name = "Hub"
 
-[[kv_namespaces]]
-binding = "OAUTH_KV"
-id = "REPLACE_WITH_KV_NAMESPACE_ID"
+[[durable_objects.bindings]]
+name = "STORE"
+class_name = "Store"
 
 [[migrations]]
 tag = "v1"
-new_sqlite_classes = ["Hub"]
+new_sqlite_classes = ["Hub", "Store"]

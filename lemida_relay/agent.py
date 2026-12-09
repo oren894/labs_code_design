@@ -12,7 +12,7 @@ import sys
 
 import websockets
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lemida_mcp"))
+sys.path.insert(0, next(p for p in (os.path.join(os.path.dirname(__file__), "..", "lemida_mcp"), os.path.join(os.path.dirname(__file__), "lemida_mcp")) if os.path.isdir(p)))
 import server  # noqa: E402
 
 RELAY_URL = os.environ["RELAY_URL"]

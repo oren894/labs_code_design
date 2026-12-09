@@ -28,14 +28,6 @@ jobs:
         env:
           RELAY_AGENT_SECRET: ${{ secrets.RELAY_AGENT_SECRET }}
       - run: npm ci
-      - name: Find or create the KV namespace
-        run: |
-          ID=$(npx wrangler kv namespace list | python3 -c "import sys,json;print(next((n['id'] for n in json.load(sys.stdin) if n['title']=='lemida-relay-OAUTH_KV'),''))")
-          if [ -z "$ID" ]; then
-            npx wrangler kv namespace create OAUTH_KV >/dev/null
-            ID=$(npx wrangler kv namespace list | python3 -c "import sys,json;print(next(n['id'] for n in json.load(sys.stdin) if n['title']=='lemida-relay-OAUTH_KV'))")
-          fi
-          sed -i "s/REPLACE_WITH_KV_NAMESPACE_ID/$ID/" wrangler.toml
       - name: Deploy Worker
         run: npx wrangler deploy --var "ALLOWED_GITHUB_USERS:${{ vars.ALLOWED_GITHUB_USERS || '*' }}"
       - name: Set Worker secrets
