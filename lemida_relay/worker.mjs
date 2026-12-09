@@ -703,7 +703,7 @@ function providerFor(origin) {
       clientRegistrationEndpoint: "/oauth/register",
       scopesSupported: ["lemida:read"],
       requiredScopes: ["lemida:read"],
-      resourceMetadata: { resource: `${origin}/mcp`, authorization_servers: [origin] },
+      resourceMetadata: { resource: `${origin}/mcp`, authorization_servers: [origin], resource_name: "Lemida" },
     }));
   }
   return providers.get(origin);
