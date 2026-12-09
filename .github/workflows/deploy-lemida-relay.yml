@@ -39,7 +39,7 @@ jobs:
           fi
           sed -i "s/REPLACE_WITH_KV_NAMESPACE_ID/$ID/" wrangler.toml
       - name: Deploy Worker
-        run: npx wrangler deploy --var "GITHUB_CLIENT_ID:${{ secrets.GH_OAUTH_CLIENT_ID }}" --var "ALLOWED_GITHUB_USER:${{ vars.ALLOWED_GITHUB_USER || 'oren894' }}"
+        run: npx wrangler deploy --var "GITHUB_CLIENT_ID:${{ secrets.GH_OAUTH_CLIENT_ID }}" --var "ALLOWED_GITHUB_USERS:${{ vars.ALLOWED_GITHUB_USERS || '*' }}"
       - name: Set Worker secrets
         run: |
           printf %s "$GH_OAUTH_CLIENT_SECRET" | npx wrangler secret put GITHUB_CLIENT_SECRET

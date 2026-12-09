@@ -4,7 +4,7 @@ compatibility_date = "2025-01-01"
 compatibility_flags = ["global_fetch_strictly_public"]
 
 [vars]
-ALLOWED_GITHUB_USER = "oren894"
+ALLOWED_GITHUB_USERS = "*"   # comma-separated GitHub logins, or * for any account
 GITHUB_CLIENT_ID = "REPLACE_WITH_GITHUB_OAUTH_APP_CLIENT_ID"
 
 [[durable_objects.bindings]]
