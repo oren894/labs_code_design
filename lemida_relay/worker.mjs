@@ -99,8 +99,8 @@ Typical homework flow:
 3. download_file(url) for each attachment (PDF/ZIP/text). Use the url exactly as returned; the token is added for you. Also get_course_contents(course_id) lists files of course modules (modules[].files[].url).
 4. Solve the work. Show the user the result and let them review it.
 5. get_submission_requirements(assignment_id): read the submission statement / declaration (e.g. AI-use declaration) to the user and ASK what to accept or write. Never accept declarations on the user's behalf without asking.
-6. submit_assignment(assignment_id, files/text, confirm=false) -> preview. Show it to the user. Only after they agree call again with confirm=true. final=false keeps it as a draft; final=true submits for grading (needs accept_statement true/false from the user).
-7. get_submission_status(assignment_id) to verify.
+6. Submitting is NOT done through this connector (many assignments use a web form, e.g. the AI-use declaration, that needs the user's browser). Give the user the finished files and the exact declaration answers they approved, and let them submit on the site.
+7. get_submission_status(assignment_id) afterwards to check that the submission was received.
 
 Anything else in Lemida: moodle_api(function, params) calls any Moodle web service function the user's token may use (grades: gradereport_user_get_grade_items; calendar: core_calendar_get_calendar_upcoming_view; forums: mod_forum_get_forums_by_courses, mod_forum_get_forum_discussions; quizzes: mod_quiz_get_quizzes_by_courses; messages: core_message_get_conversations; notifications; course completion...). Functions whose names contain get/list/search/check run directly; every other function is only previewed until confirm=true, and you must ask the user first. Use list_moodle_functions to see what this site allows.
 
@@ -116,19 +116,7 @@ const TOOLS = [
     inputSchema: { type: "object", properties: { course_id: { type: "integer" } } } },
   { name: "get_submission_status", description: "Show whether the user already submitted a given assignment.",
     inputSchema: { type: "object", properties: { assignment_id: { type: "integer" } }, required: ["assignment_id"] } },
-  { name: "submit_assignment",
-    description: "Submit work for a Lemida assignment: upload files and/or online text, saved as the user's submission. ALWAYS show the user exactly what will be sent and get their agreement first; without confirm=true nothing is sent and only a preview is returned. final=true also submits for grading, which usually cannot be undone.",
-    inputSchema: { type: "object", properties: {
-      assignment_id: { type: "integer" },
-      text: { type: "string", description: "Online text answer (optional)." },
-      files: { type: "array", items: { type: "object", properties: {
-        filename: { type: "string" },
-        content: { type: "string", description: "File content as plain text." },
-        content_base64: { type: "string", description: "File content as base64, for binary files." } }, required: ["filename"] } },
-      final: { type: "boolean", description: "Also submit for grading (default false: keep as draft)." },
-      accept_statement: { type: "boolean", description: "Whether the user accepts the assignment's submission statement/declaration. Required when final=true and the assignment has a statement; call get_submission_requirements, read it to the user and ask - never assume." },
-      confirm: { type: "boolean", description: "Must be true to actually send." } }, required: ["assignment_id"] } },
-  { name: "describe_lemida", description: "READ THIS FIRST. Explains how to use this connector: the homework workflow (find, download, solve, declaration, submit) and what else can be done in Lemida.",
+  { name: "describe_lemida", description: "READ THIS FIRST. Explains how to use this connector: the homework workflow (find, download, solve, declaration answers) and what else can be done in Lemida.",
     inputSchema: { type: "object", properties: {} } },
   { name: "list_moodle_functions", description: "List the Moodle web-service function names the user's token may call (for moodle_api).",
     inputSchema: { type: "object", properties: { filter: { type: "string", description: "Substring filter, e.g. 'forum'." } } } },
@@ -184,44 +172,6 @@ async function directTool(env, token, name, a = {}) {
         description: x.intro ?? "", requires_statement: !!x.requiresubmissionstatement, files: (x.introattachments ?? []).map((f) => ({ name: f.filename, url: f.fileurl })),
       })));
     }
-    case "submit_assignment": {
-      const files = a.files ?? [];
-      if (!files.length && !a.text) throw new Error("Provide text and/or files to submit.");
-      const bytesOf = (f) => f.content_base64 ? Uint8Array.from(atob(f.content_base64), (c) => c.charCodeAt(0)) : enc.encode(f.content ?? "");
-      if (a.final && a.accept_statement === undefined) {
-        throw new Error("final=true needs accept_statement (true/false). Call get_submission_requirements, read the declaration to the user, ask what to tick, then pass their answer.");
-      }
-      if (a.confirm !== true) {
-        return { submitted: false, preview: { assignment_id: a.assignment_id, text_chars: (a.text ?? "").length,
-          files: files.map((f) => ({ filename: f.filename, bytes: bytesOf(f).length })), final: !!a.final, accept_statement: a.accept_statement ?? null },
-          note: "Nothing was sent. Show this to the user; call again with confirm=true only after they agree." };
-      }
-      let itemid = 0;
-      for (const f of files) {
-        const fd = new FormData();
-        fd.set("token", token); fd.set("filearea", "draft"); fd.set("itemid", String(itemid));
-        fd.set("file_1", new Blob([bytesOf(f)]), f.filename);
-        const res = await fetch(`${moodleBase(env)}/webservice/upload.php`, { method: "POST", body: fd, redirect: "manual", headers: { "User-Agent": "Mozilla/5.0 lemida-relay" } });
-        if (res.status >= 300 || !(res.headers.get("content-type") ?? "").includes("json")) throw new LemidaBlocked(`Upload was not answered like Moodle (HTTP ${res.status}).`);
-        const out = await res.json();
-        if (!Array.isArray(out) || !out[0]?.itemid) throw new Error(`Upload failed: ${out?.error ?? JSON.stringify(out).slice(0, 200)}`);
-        itemid = out[0].itemid;
-      }
-      const params = { assignmentid: a.assignment_id };
-      if (files.length) params["plugindata[files_filemanager]"] = itemid;
-      if (a.text) {
-        params["plugindata[onlinetext_editor][text]"] = a.text;
-        params["plugindata[onlinetext_editor][format]"] = "1";
-        params["plugindata[onlinetext_editor][itemid]"] = "0";
-      }
-      const saved = await moodle(env, token, "mod_assign_save_submission", params);
-      const result = { submitted: true, saved: true, final: false, warnings: saved };
-      if (a.final) {
-        result.final_warnings = await moodle(env, token, "mod_assign_submit_for_grading", { assignmentid: a.assignment_id, acceptsubmissionstatement: a.accept_statement === true ? 1 : 0 });
-        result.final = true;
-      }
-      return result;
-    }
     case "get_submission_requirements": {
       const r = await moodle(env, token, "mod_assign_get_assignments", a.course_id != null ? { "courseids[0]": a.course_id } : {});
       const x = (r.courses ?? []).flatMap((c) => c.assignments ?? []).find((y) => y.id === a.assignment_id);
@@ -251,6 +201,8 @@ async function directTool(env, token, name, a = {}) {
         if (v !== null && typeof v === "object") for (const [kk, vv] of Object.entries(v)) walk(vv, k ? `${k}[${kk}]` : kk);
         else flat[k] = typeof v === "boolean" ? (v ? "1" : "0") : String(v);
       };
+      if (/^mod_assign_(save_submission|submit_for_grading|remove_submission|start_submission)$/.test(fn))
+        throw new Error("Submitting is disabled in this connector. Many Lemida assignments use web forms (e.g. an AI-use declaration) that need the browser. Prepare the work and tell the user to submit it on the site.");
       walk(a.params ?? {}, "");
       delete flat[""];
       if (!/_(get|list|search|check|is|has|fetch|view)_|_(get|list|search)$/.test(fn) && a.confirm !== true) {
@@ -409,8 +361,8 @@ async function handleRpc(msg, ctx) {
       return rpcResult(id, {
         protocolVersion: params?.protocolVersion ?? "2025-03-26",
         capabilities: { tools: {} },
-        serverInfo: { name: "Lemida", title: "Lemida (Bar-Ilan)", version: "3.3.0" },
-        instructions: "Lemida (Bar-Ilan Moodle). Call describe_lemida first for the workflow. Never submit or accept declarations without showing the user and asking.",
+        serverInfo: { name: "Lemida", title: "Lemida (Bar-Ilan)", version: "3.4.0" },
+        instructions: "Lemida (Bar-Ilan Moodle). Call describe_lemida first for the workflow. Submitting is not available; never decide declaration answers for the user.",
       });
     case "ping":
       return rpcResult(id, {});
